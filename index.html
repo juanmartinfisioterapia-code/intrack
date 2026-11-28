@@ -122,6 +122,23 @@ nav button{background:none;border:none;color:var(--t2);font-family:var(--sans);f
 nav button:hover{color:var(--text);background:var(--s2);}
 nav button.active{color:var(--accent);background:var(--adim);}
 main{max-width:1280px;margin:0 auto;padding:1.5rem;}
+/* Pantalla Entrenar: todo cabe sin scroll */
+#panel-entrena.active{display:flex;flex-direction:column;gap:.5rem;height:calc(100dvh - 3.2rem - 56px);min-height:460px;}
+#panel-entrena .trainer-status{flex:0 0 auto;margin-bottom:0!important;padding:.5rem .9rem!important;}
+#training-screen{display:flex;flex-direction:column;gap:.5rem;flex:1 1 0;min-height:0;}
+#training-screen .metrics-grid{margin-bottom:0!important;gap:.5rem;}
+#training-screen .metric-card{padding:.45rem .5rem;}
+#training-screen .metric-val{font-size:1.7rem;margin-bottom:.1rem;}
+#training-screen .slope-wrap{margin-bottom:0!important;padding:.4rem .9rem;}
+#training-screen #session-timer{font-size:1.5rem;}
+#ts-top{margin-bottom:0!important;flex:0 0 auto;}
+#ts-map{flex:1 1 0;min-height:90px;margin-bottom:0!important;}
+#ts-map #map-live{height:100%!important;}
+#ts-profile{flex:0 0 32%;min-height:110px;margin-bottom:0!important;display:flex;flex-direction:column;}
+#ts-profile canvas{flex:1 1 0;min-height:0;height:auto!important;width:100%;}
+#training-screen .btn-row{flex:0 0 auto;}
+#training-screen .btn-row .btn{padding:.4rem .9rem;}
+#ts-power{display:none;}
 .panel{display:none;}.panel.active{display:block;}
 
 /* CARDS */
@@ -421,7 +438,7 @@ select option{background:var(--surface);}
   <div id="training-screen">
 
     <!-- FILA SUPERIOR: timer + métricas clave -->
-    <div style="display:flex;align-items:center;gap:1rem;flex-wrap:wrap;margin-bottom:1rem;">
+    <div id="ts-top" style="display:flex;align-items:center;gap:1rem;flex-wrap:wrap;">
       <div id="session-timer">00:00:00</div>
       <div style="flex:1;min-width:0;">
         <div id="route-name-display" style="font-size:.85rem;color:var(--t2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Sin ruta</div>
@@ -431,7 +448,7 @@ select option{background:var(--surface);}
     </div>
 
     <!-- MÉTRICAS EN UNA FILA -->
-    <div class="metrics-grid" style="margin-bottom:1rem;">
+    <div class="metrics-grid">
       <div class="metric-card" id="mc-power">
         <span class="metric-val accent" id="m-power">—</span>
         <span class="metric-unit">W</span>
@@ -452,7 +469,7 @@ select option{background:var(--surface);}
     </div>
 
     <!-- PENDIENTE -->
-    <div class="slope-wrap" style="margin-bottom:1rem;">
+    <div class="slope-wrap">
       <div class="slope-header">
         <span>Pendiente</span>
         <strong id="slope-val">0.0%</strong>
@@ -461,8 +478,8 @@ select option{background:var(--surface);}
     </div>
 
     <!-- ══ MAPA CENITAL — mitad superior ══ -->
-    <div style="border-radius:12px;overflow:hidden;margin-bottom:1rem;border:1px solid var(--border);position:relative;">
-      <div id="map-live" style="height:280px;"></div>
+    <div id="ts-map" style="border-radius:12px;overflow:hidden;border:1px solid var(--border);position:relative;">
+      <div id="map-live"></div>
       <!-- Overlay info top-left -->
       <div style="position:absolute;top:8px;left:8px;background:rgba(10,12,16,.75);border-radius:6px;padding:4px 10px;font-size:.75rem;font-family:var(--mono);color:#fff;pointer-events:none;">
         <span id="map-dist-label">0.0 km</span> · <span id="map-pct-label">0%</span>
@@ -474,9 +491,9 @@ select option{background:var(--surface);}
     </div>
 
     <!-- ══ PERFIL DESLIZANTE — ventana ±12km ══ -->
-    <div style="border-radius:12px;overflow:hidden;background:var(--surface);border:1px solid var(--border);margin-bottom:1rem;position:relative;">
+    <div id="ts-profile" style="border-radius:12px;overflow:hidden;background:var(--surface);border:1px solid var(--border);position:relative;">
       <div style="position:absolute;top:8px;left:12px;font-size:.65rem;color:var(--t3);text-transform:uppercase;letter-spacing:.08em;z-index:1;">Perfil · ventana ±12 km</div>
-      <canvas id="sliding-elev-canvas" style="width:100%;height:160px;display:block;"></canvas>
+      <canvas id="sliding-elev-canvas" style="display:block;"></canvas>
       <!-- Etiquetas distancia abajo -->
       <div style="display:flex;justify-content:space-between;padding:2px 12px 6px;font-size:.68rem;font-family:var(--mono);color:var(--t3);">
         <span id="elev-label-left">-12 km</span>
@@ -493,7 +510,7 @@ select option{background:var(--surface);}
     </div>
 
     <!-- Live power mini chart -->
-    <div class="card" style="padding:.9rem 1.1rem;margin-top:1rem;">
+    <div class="card" id="ts-power" style="padding:.9rem 1.1rem;margin-top:1rem;">
       <div class="card-title">⚡ Potencia en tiempo real</div>
       <div style="position:relative;height:90px;">
         <canvas id="live-power-chart"></canvas>
@@ -778,6 +795,18 @@ async function detectProtocol(server, deviceName) {
     if(hasControl) {
       const ctrl = await svc.getCharacteristic(FTMS_CONTROL_POINT);
       trainerChars.control = ctrl;
+      // El rodillo responde a cada orden por aquí; sin suscribirse, muchos ignoran la pendiente
+      try {
+        await ctrl.startNotifications();
+        ctrl.addEventListener('characteristicvaluechanged', e=>{
+          const v=e.target.value;
+          if(v.byteLength>=3 && v.getUint8(0)===0x80){
+            const op=v.getUint8(1), res=v.getUint8(2);
+            console.log('[FTMS] respuesta opcode 0x'+op.toString(16)+' resultado '+res);
+            if(res!==1 && op===0x11) showToast('El rodillo rechazó la pendiente (código '+res+')','');
+          }
+        });
+      } catch(e){ console.log('[FTMS] sin indicaciones en control point', e); }
       // Verificar si soporta modo SIM escribiendo request control
       try {
         await ctrl.writeValue(new Uint8Array([0x00])); // Request control
@@ -1236,7 +1265,10 @@ function initLivePowerChart() {
   });
 }
 
+let autoStartEnabled=true;
 function pushLivePower(watts) {
+  // Arranque automático: al conectar el rodillo y empezar a pedalear
+  if(!session && autoStartEnabled && trainerDevice && watts>0){ autoStartEnabled=false; startSession(); }
   if(!livePowerChart) return;
   livePowerData.push(watts);
   if(livePowerData.length>120) livePowerData.shift();
@@ -1378,7 +1410,7 @@ async function disconnectTrainer() {
 }
 
 function onDisconnect() {
-  trainerDevice=null; trainerChars={}; activeProtocol=null; ftmsReady=false; lastGradeSent=null;
+  trainerDevice=null; trainerChars={}; activeProtocol=null; ftmsReady=false; lastGradeSent=null; autoStartEnabled=true;
   document.getElementById('status-dot').className='status-dot';
   document.getElementById('status-name').textContent='Rodillo desconectado';
   document.getElementById('status-sub').textContent='Conecta tu rodillo por Bluetooth';
@@ -1594,6 +1626,7 @@ function pauseSession() {
 }
 
 function stopSession() {
+  autoStartEnabled=false; // tras terminar no se reinicia solo; usa Iniciar
   clearInterval(sessionInterval); clearInterval(simInterval);
   sessionInterval=null; simInterval=null;
   const elapsed=Date.now()-sessionStartTime-sessionPausedTime;
@@ -1879,7 +1912,7 @@ function showToast(msg,type='') {
 // ── INIT ──
 loadConfig();
 if(!navigator.bluetooth) document.getElementById('ble-warning').style.display='block';
-window.addEventListener('resize',()=>{ if(route){ drawElevation(); drawLiveElevation(routeProgress); } });
+window.addEventListener('resize',()=>{ if(mapLive) mapLive.invalidateSize(); if(route){ drawSlidingElevation(routeProgress); drawElevation(); drawLiveElevation(routeProgress); } });
 
 // ════════════════════════════════════════════════════════
 //  STRAVA ENGINE — InTrack v5

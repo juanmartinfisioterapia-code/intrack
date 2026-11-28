@@ -262,6 +262,7 @@ select option{background:var(--surface);}
 /* TWO-COL LAYOUT */
 .two-col{display:grid;grid-template-columns:1fr 1fr;gap:1.25rem;}
 @media(max-width:900px){.two-col{grid-template-columns:1fr;}}
+.tiles-dark{filter:invert(1) hue-rotate(180deg) brightness(.9) contrast(.9) saturate(.6);}
 </style>
 </head>
 <body>
@@ -1171,7 +1172,7 @@ function initMapPreview() {
   el.style.height = '300px';
   if(mapPreview) { mapPreview.remove(); mapPreview=null; }
   mapPreview = L.map('map-preview', { zoomControl:true, attributionControl:false });
-  L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',{maxZoom:19}).addTo(mapPreview);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,className:'tiles-dark',attribution:'© OpenStreetMap'}).addTo(mapPreview);
   const latlngs = route.points.map(p=>[p.lat,p.lon]);
   L.polyline(latlngs,{color:'#00e5a0',weight:3,opacity:.85}).addTo(mapPreview);
   // Start/end markers
@@ -1185,7 +1186,7 @@ function initMapLive() {
   const el = document.getElementById('map-live');
   if(mapLive) { mapLive.remove(); mapLive=null; liveMarker=null; livePolyline=null; liveTrail=[]; }
   mapLive = L.map('map-live', { zoomControl:false, attributionControl:false });
-  L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',{maxZoom:19}).addTo(mapLive);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,className:'tiles-dark',attribution:'© OpenStreetMap'}).addTo(mapLive);
   const latlngs = route.points.map(p=>[p.lat,p.lon]);
   // Full route (dim)
   L.polyline(latlngs,{color:'rgba(255,255,255,0.12)',weight:2}).addTo(mapLive);
@@ -1377,7 +1378,7 @@ async function disconnectTrainer() {
 }
 
 function onDisconnect() {
-  trainerDevice=null; trainerChars={}; activeProtocol=null;
+  trainerDevice=null; trainerChars={}; activeProtocol=null; ftmsReady=false; lastGradeSent=null;
   document.getElementById('status-dot').className='status-dot';
   document.getElementById('status-name').textContent='Rodillo desconectado';
   document.getElementById('status-sub').textContent='Conecta tu rodillo por Bluetooth';
@@ -1483,7 +1484,7 @@ async function setSlope(slopePct) {
     }
   } catch(e) {
     // Si falla el método principal, intentar fallback ERG
-    if(activeProtocol === 'ftms-sim') {
+    if(activeProtocol === 'ftms-sim' && e && e.name==='NotSupportedError') {
       activeProtocol = 'ftms-erg';
       setProtoBadge('ftms-erg');
       showToast('SIM no soportado → modo ERG','');
@@ -1493,17 +1494,27 @@ async function setSlope(slopePct) {
 }
 
 // ── FTMS Simulation Parameters (opcode 0x11) ──────────
+let ftmsReady=false, ftmsBusy=false, lastGradeSent=null;
 async function setSlopeFTMS(slopePct) {
   if(!trainerChars.control) return;
-  await trainerChars.control.writeValue(new Uint8Array([0x00])); // Request Control
   const grade = Math.round(slopePct * 100); // unidades: 0.01%
-  const buf = new ArrayBuffer(7); const v = new DataView(buf);
-  v.setUint8(0, 0x11);           // Set Indoor Bike Simulation Parameters
-  v.setInt16(1, 0, true);        // Wind speed = 0 m/s (*1000)
-  v.setInt16(3, grade, true);    // Grade (*100)
-  v.setUint8(5, 4);              // Rolling resistance coefficient 0.004
-  v.setUint8(6, 51);             // Wind resistance coefficient 0.51
-  await trainerChars.control.writeValue(new Uint8Array(buf));
+  if(ftmsBusy || grade===lastGradeSent) return; // evita saturar el Bluetooth
+  ftmsBusy=true;
+  try {
+    if(!ftmsReady){
+      await trainerChars.control.writeValue(new Uint8Array([0x00])); // Request Control
+      try{ await trainerChars.control.writeValue(new Uint8Array([0x07])); }catch(e){} // Start
+      ftmsReady=true;
+    }
+    const buf = new ArrayBuffer(7); const v = new DataView(buf);
+    v.setUint8(0, 0x11);
+    v.setInt16(1, 0, true);
+    v.setInt16(3, grade, true);
+    v.setUint8(5, 4);
+    v.setUint8(6, 51);
+    await trainerChars.control.writeValue(new Uint8Array(buf));
+    lastGradeSent=grade;
+  } finally { ftmsBusy=false; }
 }
 
 // ── FTMS ERG — Set Target Power (opcode 0x05) ─────────

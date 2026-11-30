@@ -1266,6 +1266,7 @@ function initLivePowerChart() {
 }
 
 let autoStartEnabled=true;
+let simDistKm=0;
 function pushLivePower(watts) {
   // Arranque automático: al conectar el rodillo y empezar a pedalear
   if(!session && autoStartEnabled && trainerDevice && watts>0){ autoStartEnabled=false; startSession(); }
@@ -1602,8 +1603,8 @@ function checkEntrena() {
 }
 
 function startSession() {
-  session={ name:route?route.name:'Entrenamiento libre', startTime:Date.now(), powerSamples:[], hrSamples:[] };
-  sessionStartTime=Date.now(); sessionPaused=false; sessionPausedTime=0; routeProgress=0; liveTrail=[];
+  session={ name:route?route.name:'Entrenamiento libre', startTime:Date.now(), powerSamples:[], hrSamples:[], track:[] };
+  sessionStartTime=Date.now(); sessionPaused=false; sessionPausedTime=0; routeProgress=0; liveTrail=[]; simDistKm=0;
   document.getElementById('btn-start').disabled=true;
   document.getElementById('btn-pause').disabled=false;
   document.getElementById('btn-stop').disabled=false;
@@ -1617,6 +1618,10 @@ function tickSession() {
   if(sessionPaused) return;
   const elapsed=Date.now()-sessionStartTime-sessionPausedTime;
   document.getElementById('session-timer').textContent=formatTime(elapsed);
+  if(session && session.track){
+    const num=id=>{const v=parseInt(document.getElementById(id).textContent);return isNaN(v)?0:v;};
+    session.track.push({ts:Date.now(), w:num('m-power'), hr:num('m-hr'), idx:route?routeProgress:-1, d:simDistKm*1000});
+  }
 }
 
 function pauseSession() {
@@ -1642,10 +1647,10 @@ function stopSession() {
   pwr.forEach(w=>{ const zi=getZone(w); zoneTimes[zi]++; });
 
   const record={
-    id:Date.now(), name:session.name, date:new Date().toLocaleDateString('es-ES'),
+    id:Date.now(), startTs:session.startTime, name:session.name, date:new Date().toLocaleDateString('es-ES'),
     duration:formatTime(elapsed), durationMs:elapsed,
     avgPower:avgPow, maxPower:maxPow, avgHR,
-    distKm:route?route.points[routeProgress]?.dist.toFixed(1)||'—':'—',
+    distKm:route?simDistKm.toFixed(2):'—',
     elevGain:route?route.elevGain:0,
     powerSamples:pwr.slice(-300), // save last 300 samples max
     hrSamples:hrs.slice(-300),
@@ -1655,6 +1660,8 @@ function stopSession() {
   trainingHistory.unshift(record);
   if(trainingHistory.length>50) trainingHistory.pop();
   localStorage.setItem('veloidoor_history',JSON.stringify(trainingHistory));
+  record.track = session.track || [];  // solo en memoria, para subir a Strava/Garmin
+  record.routePts = route ? route.points : [];
 
   // Reset UI
   session=null;
@@ -1676,10 +1683,15 @@ function startRouteSimulation() {
   if(!route) return;
   simInterval=setInterval(()=>{
     if(!session||sessionPaused) return;
-    if(routeProgress>=route.points.length-1){ clearInterval(simInterval); showToast('¡Ruta completada! 🎉','success'); return; }
-    routeProgress++;
-    const pt=route.points[routeProgress], prevPt=route.points[routeProgress-1];
-    const dD=(pt.dist-prevPt.dist)*1000, dE=pt.ele-prevPt.ele;
+    const pts=route.points;
+    if(routeProgress>=pts.length-1){ clearInterval(simInterval); showToast('¡Ruta completada! 🎉','success'); return; }
+    // distancia recorrida = velocidad real (km/h) del rodillo, cada segundo
+    const v=parseFloat(document.getElementById('m-speed').textContent);
+    if(!isNaN(v) && v>0) simDistKm += v/3600;
+    while(routeProgress<pts.length-1 && pts[routeProgress+1].dist<=simDistKm) routeProgress++;
+    // pendiente del tramo que tienes por delante
+    const pt=pts[routeProgress], nx=pts[Math.min(routeProgress+1,pts.length-1)];
+    const dD=(nx.dist-pt.dist)*1000, dE=nx.ele-pt.ele;
     let slope=dD>0?(dE/dD)*100:0;
     const maxS=getMaxSlope(); slope=Math.max(-maxS,Math.min(maxS,slope));
     setSlope(slope); updateSlopeDisplay(slope);
@@ -2615,42 +2627,42 @@ function disconnectSensor(key) {
 //  TCX EXPORT ENGINE
 // ════════════════════════════════════════════════════════
 function generateTCX(record) {
-  const pts = route ? route.points : [];
-  const startTime = new Date(record.id).toISOString();
-
-  // Interpolar GPS + datos por tiempo
-  const totalSecs = Math.floor(record.durationMs / 1000);
-  const pSamples  = record.powerSamples || [];
-  const hrSamples = record.hrSamples    || [];
+  const startMs = record.startTs || (record.id - (record.durationMs||0));
+  const startTime = new Date(startMs).toISOString();
+  const pts = record.routePts || (route ? route.points : []);
+  const track = record.track || [];
+  const pSamples = record.powerSamples || [];
+  const hrSamples = record.hrSamples || [];
 
   let trackpoints = '';
-  const step = Math.max(1, Math.floor(pts.length / Math.min(totalSecs, pts.length)));
-
-  for(let i = 0; i < pts.length; i += step) {
-    const pt = pts[i];
-    const t  = new Date(record.id + (i / pts.length) * record.durationMs).toISOString();
-    const pi = Math.floor((i / pts.length) * pSamples.length);
-    const hi = Math.floor((i / pts.length) * hrSamples.length);
-    const pw = pSamples[pi] !== undefined ? pSamples[pi] : 0;
-    const hr = hrSamples[hi] !== undefined ? hrSamples[hi] : 0;
-
-    trackpoints += `
-      <Trackpoint>
-        <Time>${t}</Time>
+  let lastDist = 0, maxDist = 0;
+  track.forEach(t => {
+    const pt = (t.idx >= 0 && pts[t.idx]) ? pts[t.idx] : null;
+    let pos = '';
+    if(pt){
+      lastDist = (t.d!==undefined ? t.d : pt.dist*1000); maxDist = Math.max(maxDist, lastDist);
+      pos = `
         <Position>
           <LatitudeDegrees>${pt.lat.toFixed(7)}</LatitudeDegrees>
           <LongitudeDegrees>${pt.lon.toFixed(7)}</LongitudeDegrees>
         </Position>
         <AltitudeMeters>${pt.ele.toFixed(1)}</AltitudeMeters>
-        <DistanceMeters>${(pt.dist * 1000).toFixed(0)}</DistanceMeters>
-        ${hr > 0 ? `<HeartRateBpm><Value>${hr}</Value></HeartRateBpm>` : ''}
-        ${pw > 0 ? `<Extensions><TPX xmlns="http://www.garmin.com/xmlschemas/ActivityExtension/v2"><Watts>${pw}</Watts></TPX></Extensions>` : ''}
+        <DistanceMeters>${lastDist.toFixed(0)}</DistanceMeters>`;
+    }
+    trackpoints += `
+      <Trackpoint>
+        <Time>${new Date(t.ts).toISOString()}</Time>${pos}
+        ${t.hr > 0 ? `<HeartRateBpm><Value>${t.hr}</Value></HeartRateBpm>` : ''}
+        <Extensions><TPX xmlns="http://www.garmin.com/xmlschemas/ActivityExtension/v2"><Watts>${t.w}</Watts></TPX></Extensions>
       </Trackpoint>`;
-  }
+  });
 
-  const avgPow = pSamples.length ? Math.round(pSamples.reduce((a,b)=>a+b,0)/pSamples.length) : 0;
-  const maxPow = pSamples.length ? Math.max(...pSamples) : 0;
-  const avgHR  = hrSamples.length ? Math.round(hrSamples.reduce((a,b)=>a+b,0)/hrSamples.length) : 0;
+  const wAll = track.length ? track.map(t=>t.w) : pSamples;
+  const hAll = track.length ? track.map(t=>t.hr).filter(v=>v>0) : hrSamples;
+  const avgPow = wAll.length ? Math.round(wAll.reduce((a,b)=>a+b,0)/wAll.length) : 0;
+  const maxPow = wAll.length ? Math.max(...wAll) : 0;
+  const avgHR  = hAll.length ? Math.round(hAll.reduce((a,b)=>a+b,0)/hAll.length) : 0;
+  const distM  = maxDist || ((parseFloat(record.distKm)||0)*1000);
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2"
@@ -2662,7 +2674,7 @@ function generateTCX(record) {
       <Id>${startTime}</Id>
       <Lap StartTime="${startTime}">
         <TotalTimeSeconds>${Math.floor(record.durationMs/1000)}</TotalTimeSeconds>
-        <DistanceMeters>${((parseFloat(record.distKm)||0)*1000).toFixed(0)}</DistanceMeters>
+        <DistanceMeters>${distM.toFixed(0)}</DistanceMeters>
         <MaximumSpeed>0</MaximumSpeed>
         <Calories>0</Calories>
         ${avgHR > 0 ? `<AverageHeartRateBpm><Value>${avgHR}</Value></AverageHeartRateBpm>` : ''}

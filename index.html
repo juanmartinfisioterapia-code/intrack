@@ -2531,26 +2531,32 @@ async function connectCadenceSensor() {
     const svc = await server.getPrimaryService(CSC_SVC);
     const meas = await svc.getCharacteristic(CSC_MEASUREMENT);
     await meas.startNotifications();
-    let lastCrankRevs = 0, lastCrankTime = 0;
+    let lastCrankRevs = null, lastCrankTime = 0, lastChange = Date.now(), firstData = true;
+    const showCad = cadence => {
+      sensors.cadence.value = cadence;
+      if(sensors.cadence.priority) document.getElementById('m-cadence').textContent = cadence;
+      updateSensorCard('cadence', cadence);
+    };
+    // si el pedal se para, el sensor deja de avisar: ponemos 0 tras 3 s
+    const zeroTimer = setInterval(() => {
+      if(!sensors.cadence.connected){ clearInterval(zeroTimer); return; }
+      if(Date.now() - lastChange > 3000) showCad(0);
+    }, 1000);
     meas.addEventListener('characteristicvaluechanged', e => {
       const d = e.target.value, flags = d.getUint8(0);
+      console.log('[CAD] flags=0x'+flags.toString(16)+' bytes='+d.byteLength);
+      if(firstData){ firstData = false; showToast('Sensor de cadencia enviando datos','success'); }
       let offset = 1;
-      // Wheel revolution data (bit 0)
-      if(flags & 0x01) offset += 6;
-      // Crank revolution data (bit 1)
-      if(flags & 0x02) {
+      if(flags & 0x01) offset += 6;           // datos de rueda
+      if(flags & 0x02) {                      // datos de biela
         const crankRevs = d.getUint16(offset, true);
         const crankTime = d.getUint16(offset + 2, true);
-        if(lastCrankRevs > 0 && crankRevs !== lastCrankRevs) {
+        if(lastCrankRevs !== null && crankRevs !== lastCrankRevs) {
           const revDiff  = (crankRevs - lastCrankRevs + 65536) % 65536;
           const timeDiff = (crankTime - lastCrankTime + 65536) % 65536;
           if(timeDiff > 0) {
-            const cadence = Math.round((revDiff / timeDiff) * 1024 * 60);
-            sensors.cadence.value = cadence;
-            if(sensors.cadence.priority) {
-              document.getElementById('m-cadence').textContent = cadence;
-            }
-            updateSensorCard('cadence', cadence);
+            showCad(Math.round((revDiff / timeDiff) * 1024 * 60));
+            lastChange = Date.now();
           }
         }
         lastCrankRevs = crankRevs; lastCrankTime = crankTime;
